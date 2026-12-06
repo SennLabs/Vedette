@@ -97,7 +97,7 @@ inside the compose network, so nothing in this stack can reach a real destinatio
 
 ```
 scheduler ──> sources ──> db ──> matcher ──> events ──> outbox ──> notify
-              NVD, KEV   upsert   watches   escalation   queue    channels
+           NVD, KEV, EUVD upsert  watches   escalation   queue    channels
 ```
 
 | Module | Responsibility |
@@ -105,8 +105,9 @@ scheduler ──> sources ──> db ──> matcher ──> events ──> outb
 | `scheduler` | The daemon loop: one interval per source, a drain tick, `SIGHUP` reload, a stop that cancels the running cycle, a last-good watch list |
 | `sources::nvd` | NVD API 2.0 client: rate limiting, backoff, 110-day windows, watermark per window, the baseline flag, CPE suggestions |
 | `sources::kev` | Conditional fetch of the KEV catalog, placeholder CVEs for entries NVD has not published |
+| `sources::euvd` | Paged fetch of ENISA EUVD records by update date, stored against their CVE alias; placeholder CVEs for recent or exploited records NVD has not published |
 | `db` | One guarded SQLite connection; every call runs on the blocking pool. `migrations/` hold the schema |
-| `matcher` | CPE, KEV and keyword passes over one CVE; version ranges; compiled once per watch |
+| `matcher` | CPE, KEV, EUVD and keyword passes over one CVE; version ranges; compiled once per watch |
 | `events` | Decides which changes between two sightings of a CVE deserve an alert, with a fingerprint each |
 | `pipeline` | Candidates to matches to events to outbox rows, and watch reconciliation |
 | `outbox` | Drains the queue per channel with batching, urgency, retries and failure classification |
@@ -197,7 +198,7 @@ SMTP tests too.
 ## Database
 
 The schema is in `migrations/`. Tables: `cves`, `cve_cpes`, `cve_refs`, `kev`,
-`watches`, `matches`, `notifications` (the outbox, with states `pending`, `sent`,
+`euvd`, `euvd_products`, `watches`, `matches`, `notifications` (the outbox, with states `pending`, `sent`,
 `failed` and `suppressed`) and `sync_state` (one row per source: cursor, last attempt,
 last success, last error, and `extra`, which holds the NVD baseline flag and the KEV
 catalog version). The schema version is SQLite's `user_version` pragma.

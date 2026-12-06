@@ -66,6 +66,20 @@ pub struct KevSettings {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct EuvdSettings {
+    /// False skips the source entirely: no polling, and `healthcheck` ignores it.
+    pub enabled: bool,
+    pub base_url: String,
+    #[serde(with = "humantime_serde")]
+    pub poll_interval: Duration,
+    /// How far back a cold-start sync reaches by EUVD's `dateUpdated`: a lookback like
+    /// `7d`, or a `YYYY-MM-DD` date. EUVD updates over a thousand records a day, so this
+    /// stays far shorter than `nvd.backfill_from`.
+    pub backfill_from: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct NotifySettings {
     pub max_attempts: u32,
     #[serde(with = "humantime_serde")]
@@ -80,7 +94,8 @@ pub struct NotifySettings {
 /// Deliberately without `deny_unknown_fields`: the `VEDETTE_` environment provider feeds
 /// every variable with that prefix into the top level, and `VEDETTE_CONFIG`, `VEDETTE_LOG`
 /// and the compose file's `VEDETTE_VERSION` are not settings. The nested structs do deny
-/// unknown fields, so a typo inside `[nvd]`, `[kev]`, `[notify]` or a channel is an error.
+/// unknown fields, so a typo inside `[nvd]`, `[kev]`, `[euvd]`, `[notify]` or a channel is
+/// an error.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Settings {
     pub database_path: PathBuf,
@@ -90,6 +105,7 @@ pub struct Settings {
     pub stale_after: Duration,
     pub nvd: NvdSettings,
     pub kev: KevSettings,
+    pub euvd: EuvdSettings,
     pub notify: NotifySettings,
     #[serde(default, skip_serializing)]
     pub channel: Vec<ChannelConfig>,
@@ -116,6 +132,12 @@ impl Default for Settings {
             kev: KevSettings {
                 url: "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json".into(),
                 poll_interval: Duration::from_secs(3600),
+            },
+            euvd: EuvdSettings {
+                enabled: true,
+                base_url: "https://euvdservices.enisa.europa.eu/api".into(),
+                poll_interval: Duration::from_secs(3600),
+                backfill_from: "7d".into(),
             },
             notify: NotifySettings {
                 max_attempts: 6,

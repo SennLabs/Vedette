@@ -193,6 +193,115 @@ pub struct NvdCpeMatch {
     pub version_end_excluding: Option<String>,
 }
 
+// ------------------------------------------------------------------ ENISA EUVD
+
+/// One page of `GET /api/search`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct EuvdPage {
+    #[serde(default)]
+    pub items: Vec<EuvdRecord>,
+    #[serde(default)]
+    pub total: usize,
+}
+
+/// One EUVD record. Every field is optional on the wire; the live API omits
+/// `enisaIdProduct` and `exploitedSince` freely, and nothing documents the rest as required.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EuvdRecord {
+    pub id: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// e.g. `"Dec 6, 2026, 9:39:09 PM"`; see [`parse_euvd_date`].
+    #[serde(rename = "datePublished", default)]
+    pub date_published: Option<String>,
+    #[serde(rename = "dateUpdated", default)]
+    pub date_updated: Option<String>,
+    #[serde(rename = "baseScore", default)]
+    pub base_score: Option<f64>,
+    #[serde(rename = "baseScoreVersion", default)]
+    pub base_score_version: Option<String>,
+    /// Newline-separated, e.g. `"GHSA-...\nCVE-2026-1234\n"`.
+    #[serde(default)]
+    pub aliases: Option<String>,
+    #[serde(default)]
+    pub assigner: Option<String>,
+    #[serde(default)]
+    pub epss: Option<f64>,
+    #[serde(rename = "exploitedSince", default)]
+    pub exploited_since: Option<String>,
+    #[serde(rename = "enisaIdProduct", default)]
+    pub products: Vec<EuvdProductRef>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EuvdProductRef {
+    #[serde(default)]
+    pub product: Option<EuvdProduct>,
+    #[serde(default)]
+    pub product_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EuvdProduct {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub vendor: Option<EuvdNamed>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct EuvdNamed {
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+impl EuvdRecord {
+    /// The CVE ids among the aliases. Usually exactly one.
+    pub fn cve_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .aliases
+            .as_deref()
+            .unwrap_or_default()
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|a| a.starts_with("CVE-"))
+            .map(str::to_string)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// `(vendor, product, version)` triples with both names present, deduplicated.
+    pub fn product_rows(&self) -> Vec<(String, String, Option<String>)> {
+        let mut out: Vec<_> = self
+            .products
+            .iter()
+            .filter_map(|p| {
+                let prod = p.product.as_ref()?;
+                let name = prod.name.as_deref()?.trim();
+                let vendor = prod.vendor.as_ref()?.name.as_deref()?.trim();
+                if name.is_empty() || vendor.is_empty() {
+                    return None;
+                }
+                Some((vendor.to_string(), name.to_string(), p.product_version.clone()))
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+/// Converts EUVD's `"Dec 6, 2026, 9:39:09 PM"` to RFC 3339 so it orders with NVD's dates.
+///
+/// The API sends no offset. ENISA's portal shows the same values as UTC, so they are
+/// read as UTC. Returns `None` for anything unparseable rather than failing the record.
+pub fn parse_euvd_date(s: &str) -> Option<String> {
+    let dt = jiff::civil::DateTime::strptime("%b %d, %Y, %I:%M:%S %p", s.trim()).ok()?;
+    let ts = dt.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp();
+    Some(ts.strftime("%Y-%m-%dT%H:%M:%S.000Z").to_string())
+}
+
 // -------------------------------------------------------------- stored shapes
 
 /// `(version, base_score, base_severity, vector_string)` as selected by
@@ -223,6 +332,8 @@ pub struct CveSnapshot {
     pub cvss_severity: Option<String>,
     pub in_kev: bool,
     pub has_exploit_ref: bool,
+    /// ENISA's EUVD lists the CVE as exploited.
+    pub euvd_exploited: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -392,6 +503,35 @@ pub fn parse_cpe(criteria: &str) -> Option<CpeRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn euvd_dates_become_rfc3339_utc() {
+        assert_eq!(
+            parse_euvd_date("Dec 6, 2026, 9:39:09 PM").as_deref(),
+            Some("2026-12-06T21:39:09.000Z")
+        );
+        assert_eq!(
+            parse_euvd_date("Mar 20, 2026, 12:06:28 AM").as_deref(),
+            Some("2026-03-20T00:06:28.000Z")
+        );
+        assert_eq!(parse_euvd_date("2026-12-06"), None);
+    }
+
+    #[test]
+    fn euvd_aliases_yield_only_cve_ids() {
+        let r: EuvdRecord = serde_json::from_value(serde_json::json!({
+            "id": "EUVD-2026-1",
+            "aliases": "GHSA-qmg2-29m3-vhvm\nCVE-2026-139934\n",
+            "enisaIdProduct": [
+                {"product": {"name": "NGINX Plus", "vendor": {"name": "F5"}}},
+                {"product": {"name": "NGINX Plus", "vendor": {"name": "F5"}}},
+                {"product": {"name": "orphan"}}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(r.cve_ids(), vec!["CVE-2026-139934"]);
+        assert_eq!(r.product_rows().len(), 1, "duplicates and vendorless rows are dropped");
+    }
 
     #[test]
     fn parses_a_plain_cpe() {

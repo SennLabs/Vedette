@@ -38,27 +38,31 @@ A watch must declare at least one `cpe` selector or one `any`/`all` keyword;
 
 ## How a CVE is matched
 
-Each CVE is tested three ways, and the strongest result wins. Every alert says which one
-it was, as `cpe`, `kev` or `keyword`, with a confidence of `high` or `review`.
+Each CVE is tested four ways, and the strongest result wins. Every alert says which one
+it was, as `cpe`, `kev`, `euvd` or `keyword`, with a confidence of `high` or `review`.
 
 | Pass | Evidence | Confidence |
 |---|---|---|
 | **CPE** | NVD's structured `configurations` data, compared on vendor and product, intersected with `versions` if given | `high` |
 | **KEV** | The CISA catalog's own vendor/product text contains the selector's product name, or a keyword hits the catalog entry | `high` |
+| **EUVD** | ENISA's vendor/product names for the CVE, taken from the CNA's record: the product name equals the selector's | `high` if the vendor agrees too, else `review` |
 | **Keyword** | A term from `any`/`all` found in the chosen `fields` | `review` |
 
-The keyword pass exists because NVD is slow to analyse. Measured in October 2026 against
+The EUVD and keyword passes exist because NVD is slow to analyse. Measured in October 2026 against
 a live sample of 6516 CVEs, only 2343 (36%) had any CPE data at all; the rest sat in
 *Awaiting Analysis* or *Deferred*. A CVE spends its first days, when an alert matters
 most, with no structured product data. CPE-only matching would be blind to exactly those.
-The cost is noise, which is what `watch test` and the `none` list are for.
+EUVD closes much of that gap without noise, because it carries the product names the CNA
+filed with the CVE. Keywords cover the rest, at the cost of noise, which is what
+`watch test` and the `none` list are for.
 
 Two rules apply across all three passes:
 
 - **`none` is absolute.** A `none` hit vetoes the CVE even when the CPE evidence is exact.
   The list exists to kill known false-positive sources, so it must win.
-- **KEV ignores the severity floor.** A CVE in the KEV catalog is being exploited now; a
-  low CVSS score is not a reason to stay quiet. An unscored CVE also passes the floor,
+- **Exploited CVEs ignore the severity floor.** A CVE in the KEV catalog, or flagged
+  exploited in EUVD, is being exploited now; a low CVSS score is not a reason to stay
+  quiet. An unscored CVE also passes the floor,
   downgraded to `review`, because "unscored" usually means "not analysed yet".
 
 ## CPE selectors
@@ -89,6 +93,25 @@ Add the vendor/product pairs you want to the watch's `cpe` list in watches.toml:
 `entries` is how many dictionary entries share the pair. It is a proxy for how much
 history NVD files under that name, and the pairs with the most entries are usually the
 ones to include. Twenty pairs are shown by default; `--limit` raises it.
+
+### How selectors match EUVD names
+
+EUVD names are free text (`F5 / NGINX Open Source`), so both sides are lowercased and
+everything other than letters and digits becomes a space before comparing.
+`f5:nginx_open_source` therefore matches `F5 / NGINX Open Source` as `high`.
+
+The product must match **exactly**. `f5:nginx` does not match `NGINX Open Source`,
+`NGINX Unit` or `Nginx UI`. Partial matching was tried against the live feed and was
+mostly noise: `wordpress:wordpress` matched every "\<Plugin\> for WordPress". This is one
+more reason to list every product name `watch suggest` shows. NVD's product names
+usually line up with the names CNAs use.
+
+The vendor only sets the confidence. If EUVD's vendor contains the selector's vendor as
+a whole word (`f5` in `F5`, `F5, Inc.`), the match is `high`. Otherwise it is `review`,
+because CNAs spell vendors freely.
+
+`versions` is not applied to EUVD matches. EUVD's version strings
+(`"0 <1.27.3"`, `"3.14.0 <3.14.1"`) have no fixed format.
 
 ### Version bounds
 

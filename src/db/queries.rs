@@ -120,6 +120,7 @@ pub fn snapshot(conn: &Connection, cve_id: &str) -> Result<Option<CveSnapshot>> 
         cvss_severity,
         in_kev: is_in_kev(conn, cve_id)?,
         has_exploit_ref: has_exploit_ref(conn, cve_id)?,
+        euvd_exploited: is_euvd_exploited(conn, cve_id)?,
     }))
 }
 
@@ -233,6 +234,7 @@ pub fn upsert_cves(conn: &mut Connection, cves: &[NvdCve]) -> Result<Vec<CveDelt
                 cvss_severity: cvss_sev,
                 in_kev: is_in_kev(&tx, &cve.id)?,
                 has_exploit_ref: has_exploit_ref(&tx, &cve.id)?,
+                euvd_exploited: is_euvd_exploited(&tx, &cve.id)?,
             };
             deltas.push(CveDelta {
                 id: cve.id.clone(),
@@ -324,6 +326,170 @@ pub fn upsert_kev(conn: &mut Connection, entries: &[crate::sources::model::KevEn
 
 pub fn is_in_kev(conn: &Connection, cve_id: &str) -> Result<bool> {
     Ok(conn.query_row("SELECT 1 FROM kev WHERE cve_id = ?1", [cve_id], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+// ---------------------------------------------------------------------- euvd
+
+use crate::sources::model::{parse_euvd_date, EuvdRecord};
+
+/// Records published longer ago than this only enrich a CVE already stored; they never
+/// create a placeholder. EUVD re-touches old records in bulk, and without this a routine
+/// update to a 2015 CVE would arrive as a brand-new match.
+const EUVD_PLACEHOLDER_MAX_AGE_DAYS: i64 = 30;
+
+/// Stores a page of EUVD records and returns the CVE ids worth re-matching: a record seen
+/// for the first time, a changed product list, or a newly set `exploitedSince`. Only ids
+/// present in `cves` afterwards are returned, since nothing else can be matched.
+///
+/// Like KEV, a recent or exploited record whose CVE NVD has not published yet gets a
+/// placeholder `cves` row, so matching on EUVD's product data never waits for NVD.
+pub fn upsert_euvd(conn: &mut Connection, records: &[EuvdRecord]) -> Result<Vec<String>> {
+    let tx = conn.transaction()?;
+    let ts = now();
+    let cutoff = Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_hours(24 * EUVD_PLACEHOLDER_MAX_AGE_DAYS))?
+        .to_string();
+    let mut changed: Vec<String> = Vec::new();
+    {
+        let mut prior = tx.prepare("SELECT exploited_since FROM euvd WHERE euvd_id = ?1")?;
+        let mut prior_products = tx.prepare(
+            "SELECT vendor, product, product_version FROM euvd_products
+              WHERE euvd_id = ?1 ORDER BY vendor, product, product_version",
+        )?;
+        let mut upsert = tx.prepare(
+            "INSERT INTO euvd (euvd_id, cve_id, description, date_published, date_updated,
+                               base_score, base_score_ver, epss, assigner, exploited_since,
+                               raw, first_seen, updated_at)
+             VALUES (:id, :cve, :descr, :published, :updated, :score, :score_ver, :epss,
+                     :assigner, :exploited, :raw, :now, :now)
+             ON CONFLICT(euvd_id) DO UPDATE SET
+                 cve_id          = excluded.cve_id,
+                 description     = excluded.description,
+                 date_published  = excluded.date_published,
+                 date_updated    = excluded.date_updated,
+                 base_score      = excluded.base_score,
+                 base_score_ver  = excluded.base_score_ver,
+                 epss            = excluded.epss,
+                 assigner        = excluded.assigner,
+                 exploited_since = excluded.exploited_since,
+                 raw             = excluded.raw,
+                 updated_at      = excluded.updated_at",
+        )?;
+        let mut del_products = tx.prepare("DELETE FROM euvd_products WHERE euvd_id = ?1")?;
+        let mut ins_product = tx.prepare(
+            "INSERT INTO euvd_products (euvd_id, cve_id, vendor, product, product_version)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        // The CNA's CVSS score stands in until NVD fills the row, so a watch's severity
+        // floor works on EUVD-only CVEs instead of passing them all as unscored. The WHERE
+        // matters as for KEV: a real NVD row is never touched or downgraded.
+        let mut placeholder = tx.prepare(
+            "INSERT INTO cves (id, published, last_modified, vuln_status, description,
+                               cvss_version, cvss_score, cvss_severity,
+                               raw, placeholder, first_seen, updated_at)
+             VALUES (:id, :published, :published, 'Awaiting Analysis', :descr,
+                     :score_ver, :score, :severity, '{}', 1, :now, :now)
+             ON CONFLICT(id) DO UPDATE SET
+                 cvss_version  = COALESCE(cves.cvss_version,  excluded.cvss_version),
+                 cvss_score    = COALESCE(cves.cvss_score,    excluded.cvss_score),
+                 cvss_severity = COALESCE(cves.cvss_severity, excluded.cvss_severity)
+             WHERE cves.placeholder = 1",
+        )?;
+
+        for r in records {
+            // A record can in principle alias several CVEs; the first is the one stored.
+            let Some(cve_id) = r.cve_ids().into_iter().next() else {
+                continue;
+            };
+            let products = r.product_rows();
+            let published = r.date_published.as_deref().and_then(parse_euvd_date);
+            let exploited = r.exploited_since.as_deref().and_then(parse_euvd_date);
+
+            let was: Option<Option<String>> =
+                prior.query_row([&r.id], |row| row.get(0)).optional()?;
+            let was_products: Vec<(String, String, Option<String>)> = prior_products
+                .query_map([&r.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let worth_matching = match &was {
+                None => true,
+                Some(was_exploited) => {
+                    (was_exploited.is_none() && exploited.is_some()) || was_products != products
+                }
+            };
+
+            upsert.execute(named_params! {
+                ":id": &r.id,
+                ":cve": &cve_id,
+                ":descr": &r.description,
+                ":published": &published,
+                ":updated": r.date_updated.as_deref().and_then(parse_euvd_date),
+                ":score": r.base_score,
+                ":score_ver": &r.base_score_version,
+                ":epss": r.epss,
+                ":assigner": &r.assigner,
+                ":exploited": &exploited,
+                ":raw": serde_json::to_string(r)?,
+                ":now": &ts,
+            })?;
+            del_products.execute([&r.id])?;
+            for (vendor, product, version) in &products {
+                ins_product.execute(rusqlite::params![&r.id, &cve_id, vendor, product, version])?;
+            }
+
+            let recent = published.as_deref().is_some_and(|p| p >= cutoff.as_str());
+            if recent || exploited.is_some() {
+                let score = r.base_score.filter(|s| (0.0..=10.0).contains(s));
+                placeholder.execute(named_params! {
+                    ":id": &cve_id,
+                    ":published": published.as_deref().unwrap_or(&ts),
+                    ":descr": &r.description,
+                    ":score_ver": score.and(r.base_score_version.as_deref()),
+                    ":score": score,
+                    ":severity": score.map(|s| cvss_severity(s).as_str()),
+                    ":now": &ts,
+                })?;
+            }
+            if worth_matching {
+                changed.push(cve_id);
+            }
+        }
+
+        changed.sort();
+        changed.dedup();
+        let mut stored = tx.prepare("SELECT 1 FROM cves WHERE id = ?1")?;
+        let mut keep = Vec::with_capacity(changed.len());
+        for id in changed {
+            if stored.exists([&id])? {
+                keep.push(id);
+            }
+        }
+        changed = keep;
+    }
+    tx.commit()?;
+    Ok(changed)
+}
+
+/// CVSS v3/v4 qualitative rating for a base score.
+fn cvss_severity(score: f64) -> crate::config::Severity {
+    use crate::config::Severity;
+    match score {
+        s if s >= 9.0 => Severity::Critical,
+        s if s >= 7.0 => Severity::High,
+        s if s >= 4.0 => Severity::Medium,
+        s if s > 0.0 => Severity::Low,
+        _ => Severity::None,
+    }
+}
+
+pub fn is_euvd_exploited(conn: &Connection, cve_id: &str) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM euvd WHERE cve_id = ?1 AND exploited_since IS NOT NULL LIMIT 1",
+            [cve_id],
+            |_| Ok(()),
+        )
         .optional()?
         .is_some())
 }
@@ -425,11 +591,11 @@ pub fn prune_watches(conn: &Connection, keep: &[String]) -> Result<usize> {
 
 // ---------------------------------------------------------------- candidates
 
-use crate::matcher::{Candidate, CandidateCpe, CandidateKev};
+use crate::matcher::{Candidate, CandidateCpe, CandidateEuvd, CandidateKev};
 
 /// Loads everything the matcher needs for the given CVE ids.
 ///
-/// Four queries total regardless of batch size: a per-CVE loop would issue tens of
+/// A fixed number of queries regardless of batch size: a per-CVE loop would issue tens of
 /// thousands of statements during a backfill. Ids go through a temp table rather than an
 /// `IN (...)` list to stay clear of SQLite's bound-parameter ceiling.
 pub fn load_candidates(conn: &Connection, ids: &[String]) -> Result<Vec<Candidate>> {
@@ -539,6 +705,54 @@ pub fn load_candidates(conn: &Connection, ids: &[String]) -> Result<Vec<Candidat
             let (id, kev) = row?;
             if let Some(c) = out.get_mut(&id) {
                 c.kev = Some(kev);
+            }
+        }
+    }
+    {
+        let mut stmt = conn.prepare(
+            "SELECT e.cve_id, e.euvd_id, e.exploited_since
+               FROM euvd e JOIN _cand_ids t ON t.id = e.cve_id
+              ORDER BY e.euvd_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, euvd_id, exploited_since) = row?;
+            if let Some(c) = out.get_mut(&id) {
+                let e = c.euvd.get_or_insert_with(|| CandidateEuvd {
+                    euvd_id: euvd_id.clone(),
+                    ..Default::default()
+                });
+                // Several EUVD records for one CVE are rare; any one being exploited counts.
+                if e.exploited_since.is_none() {
+                    e.exploited_since = exploited_since;
+                }
+            }
+        }
+    }
+    {
+        let mut stmt = conn.prepare(
+            "SELECT p.cve_id, p.vendor, p.product
+               FROM euvd_products p JOIN _cand_ids t ON t.id = p.cve_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, vendor, product) = row?;
+            if let Some(e) = out.get_mut(&id).and_then(|c| c.euvd.as_mut()) {
+                if !e.products.iter().any(|(v, p)| v == &vendor && p == &product) {
+                    e.products.push((vendor, product));
+                }
             }
         }
     }

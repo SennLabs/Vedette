@@ -10,6 +10,7 @@ use rusqlite::Connection;
 const MIGRATIONS: &[(&str, &str)] = &[
     ("001_init", include_str!("../../migrations/001_init.sql")),
     ("002_baseline_flag", include_str!("../../migrations/002_baseline_flag.sql")),
+    ("003_euvd", include_str!("../../migrations/003_euvd.sql")),
 ];
 
 pub fn apply(conn: &mut Connection) -> Result<()> {

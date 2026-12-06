@@ -6,7 +6,10 @@
 //!    optionally intersected with a version range. High confidence.
 //! 2. **KEV** — the CVE is in the CISA catalog and its `vendorProject`/`product` text
 //!    matches the watch. High confidence, and exempt from the severity floor.
-//! 3. **Keyword** — text match on description, CPE strings, KEV product or references.
+//! 3. **EUVD** — ENISA's vendor/product names for the CVE, which come from the CNA's own
+//!    record and so exist days before NVD's CPE analysis. The product name must equal a
+//!    selector's; `high` when the vendor agrees too, `review` when it does not.
+//! 4. **Keyword** — text match on description, CPE strings, KEV product or references.
 //!    Flagged `review`, because this is the loose pass.
 //!
 //! The keyword pass is not a convenience. A freshly published CVE sits in
@@ -44,6 +47,7 @@ impl Confidence {
 pub enum MatchKind {
     Cpe,
     Kev,
+    Euvd,
     Keyword,
 }
 
@@ -52,6 +56,7 @@ impl MatchKind {
         match self {
             Self::Cpe => "cpe",
             Self::Kev => "kev",
+            Self::Euvd => "euvd",
             Self::Keyword => "keyword",
         }
     }
@@ -74,6 +79,14 @@ pub struct Candidate {
     pub cpes: Vec<CandidateCpe>,
     pub reference_urls: Vec<String>,
     pub kev: Option<CandidateKev>,
+    pub euvd: Option<CandidateEuvd>,
+}
+
+impl Candidate {
+    /// ENISA lists the CVE as exploited in the wild.
+    pub fn euvd_exploited(&self) -> bool {
+        self.euvd.as_ref().is_some_and(|e| e.exploited_since.is_some())
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -97,6 +110,31 @@ pub struct CandidateKev {
     pub known_ransomware: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CandidateEuvd {
+    pub euvd_id: String,
+    /// `(vendor, product)` as the CNA wrote them: free text, not CPE names.
+    pub products: Vec<(String, String)>,
+    pub exploited_since: Option<String>,
+}
+
+/// Lowercases and reduces everything but letters and digits to single spaces, so
+/// `nginx_open_source`, `NGINX Open Source` and `Rocket.Chat` / `rocket_chat` compare equal.
+fn normalize_name(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whole-word phrase containment over normalized names, for vendors: `f5` is in `f5 inc`
+/// but not in `f5networks`.
+fn contains_words(haystack: &str, needle: &str) -> bool {
+    !needle.is_empty() && format!(" {haystack} ").contains(&format!(" {needle} "))
+}
+
 /// A watch with its regexes and version ranges compiled once.
 ///
 /// This exists because compiling per CVE is ruinous: a poll cycle evaluates thousands of
@@ -110,6 +148,8 @@ pub struct CompiledWatch<'a> {
     ranges: Vec<Option<VersionRange>>,
     /// Lowercased vendor/product per selector, also index-aligned.
     selectors: Vec<(String, String)>,
+    /// The same pairs through [`normalize_name`], for the EUVD pass.
+    euvd_selectors: Vec<(String, String)>,
 }
 
 impl<'a> CompiledWatch<'a> {
@@ -128,11 +168,16 @@ impl<'a> CompiledWatch<'a> {
                 sel.product.to_ascii_lowercase(),
             ));
         }
+        let euvd_selectors = selectors
+            .iter()
+            .map(|(v, p)| (normalize_name(v), normalize_name(p)))
+            .collect();
         Ok(Self {
             watch,
             keywords: keyword::KeywordMatcher::compile(&watch.keywords)?,
             ranges,
             selectors,
+            euvd_selectors,
         })
     }
 
@@ -246,7 +291,33 @@ impl<'a> CompiledWatch<'a> {
             }
         }
 
-        // 3. Keyword pass.
+        // 3. EUVD pass. The product name must equal the selector's after normalizing, as
+        //    a CPE selector must. Containment was tried against the live feed and is far
+        //    too loose: `wordpress` matched every "<Plugin> for WordPress", and `nginx`
+        //    matched `NGINX Unit` and the unrelated `Nginx UI`. A vendor that disagrees
+        //    (CNAs spell vendors freely) keeps the match but only as `review`.
+        if let Some(euvd) = &c.euvd {
+            for (vendor, product) in &euvd.products {
+                let (v, p) = (normalize_name(vendor), normalize_name(product));
+                for (want_vendor, want_product) in &self.euvd_selectors {
+                    if &p != want_product {
+                        continue;
+                    }
+                    let confidence = if contains_words(&v, want_vendor) {
+                        Confidence::High
+                    } else {
+                        Confidence::Review
+                    };
+                    consider(Match {
+                        kind: MatchKind::Euvd,
+                        confidence,
+                        evidence: format!("{} {vendor} / {product}", euvd.euvd_id),
+                    });
+                }
+            }
+        }
+
+        // 4. Keyword pass.
         if let Some((term, field)) = self.keywords.first_hit(c) {
             consider(Match {
                 kind: MatchKind::Keyword,
@@ -257,10 +328,10 @@ impl<'a> CompiledWatch<'a> {
 
         let m = best?;
 
-        // 4. Severity floor. A KEV entry is being exploited right now, so a low CVSS score
-        //    is not a reason to stay quiet about it.
+        // 5. Severity floor. A KEV entry is being exploited right now, so a low CVSS score
+        //    is not a reason to stay quiet about it. The same holds when ENISA lists it.
         if let Some(floor) = self.watch.severity_min {
-            if m.kind != MatchKind::Kev && c.kev.is_none() {
+            if m.kind != MatchKind::Kev && c.kev.is_none() && !c.euvd_exploited() {
                 match c.severity {
                     Some(s) if s >= floor => {}
                     // An unscored CVE is usually one NVD has not analysed yet. Dropping it
@@ -568,6 +639,127 @@ mod tests {
         c.description = Some("A flaw in Apache httpd mod_proxy".into());
         c.cpes = vec![cpe("apache", "http_server", Some("2.4.0"))];
         assert!(evaluate(&nginx_watch(), &c).unwrap().is_none());
+    }
+
+    fn euvd(products: &[(&str, &str)], exploited: bool) -> Option<CandidateEuvd> {
+        Some(CandidateEuvd {
+            euvd_id: "EUVD-2026-1".into(),
+            products: products
+                .iter()
+                .map(|(v, p)| (v.to_string(), p.to_string()))
+                .collect(),
+            exploited_since: exploited.then(|| "2026-12-04T00:00:00.000Z".into()),
+        })
+    }
+
+    fn cpe_only(selectors: &str) -> Watch {
+        watch(&format!("[[watch]]\nname = \"w\"\ncpe = [{selectors}]\n"))
+    }
+
+    #[test]
+    fn euvd_names_match_a_cpe_selector_before_nvd_has_analysed() {
+        let w = cpe_only(r#""f5:nginx_open_source""#);
+        let c = Candidate {
+            id: "CVE-2026-1".into(),
+            euvd: euvd(&[("F5", "NGINX Open Source")], false),
+            ..Default::default()
+        };
+        let m = evaluate(&w, &c).unwrap().unwrap();
+        assert_eq!(m.kind, MatchKind::Euvd);
+        assert_eq!(m.confidence, Confidence::High);
+        assert!(m.evidence.contains("EUVD-2026-1 F5 / NGINX Open Source"), "{}", m.evidence);
+    }
+
+    #[test]
+    fn a_partial_euvd_product_name_does_not_match() {
+        // Each of these was a false positive against the live feed under substring rules.
+        for (w, vendor, product) in [
+            (r#""f5:nginx""#, "F5", "NGINX Unit"),
+            (r#""f5:nginx""#, "0xJacky", "Nginx UI"),
+            (r#""wordpress:wordpress""#, "Unknown", "WordPress File Upload"),
+        ] {
+            let c = Candidate {
+                id: "CVE-2026-1".into(),
+                euvd: euvd(&[(vendor, product)], false),
+                ..Default::default()
+            };
+            assert!(evaluate(&cpe_only(w), &c).unwrap().is_none(), "{vendor} / {product}");
+        }
+    }
+
+    #[test]
+    fn the_right_product_from_another_vendor_is_only_review() {
+        let w = cpe_only(r#""f5:nginx""#);
+        let c = Candidate {
+            id: "CVE-2026-1".into(),
+            euvd: euvd(&[("Someone Else", "nginx")], false),
+            ..Default::default()
+        };
+        assert_eq!(evaluate(&w, &c).unwrap().unwrap().confidence, Confidence::Review);
+    }
+
+    #[test]
+    fn euvd_names_need_whole_words() {
+        let w = cpe_only(r#""f5:nginx""#);
+        let c = Candidate {
+            id: "CVE-2026-1".into(),
+            euvd: euvd(&[("nginxinc", "nginxconfig")], false),
+            ..Default::default()
+        };
+        assert!(evaluate(&w, &c).unwrap().is_none());
+    }
+
+    #[test]
+    fn nvd_cpe_evidence_outranks_euvd() {
+        let w = cpe_only(r#""f5:nginx""#);
+        let c = Candidate {
+            id: "CVE-2026-1".into(),
+            cpes: vec![cpe("f5", "nginx", Some("1.25.0"))],
+            euvd: euvd(&[("F5", "nginx")], false),
+            ..Default::default()
+        };
+        assert_eq!(evaluate(&w, &c).unwrap().unwrap().kind, MatchKind::Cpe);
+    }
+
+    #[test]
+    fn euvd_exploitation_bypasses_the_severity_floor() {
+        let w = watch(
+            r#"
+            [[watch]]
+            name = "w"
+            severity_min = "critical"
+            cpe = ["f5:nginx"]
+            "#,
+        );
+        let mut c = Candidate {
+            id: "CVE-2026-1".into(),
+            severity: Some(Severity::Low),
+            euvd: euvd(&[("F5", "nginx")], false),
+            ..Default::default()
+        };
+        assert!(evaluate(&w, &c).unwrap().is_none(), "LOW is under the floor");
+        c.euvd = euvd(&[("F5", "nginx")], true);
+        assert!(evaluate(&w, &c).unwrap().is_some(), "exploited ignores the floor");
+    }
+
+    #[test]
+    fn exclusions_veto_euvd_matches_too() {
+        let w = watch(
+            r#"
+            [[watch]]
+            name = "w"
+            cpe = ["f5:nginx"]
+            [watch.keywords]
+            none = ["proxy manager"]
+            "#,
+        );
+        let c = Candidate {
+            id: "CVE-2026-1".into(),
+            description: Some("XSS in Nginx Proxy Manager".into()),
+            euvd: euvd(&[("NginxProxyManager", "nginx proxy manager")], false),
+            ..Default::default()
+        };
+        assert!(evaluate(&w, &c).unwrap().is_none());
     }
 }
 

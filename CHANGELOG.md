@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- ENISA EU Vulnerability Database (EUVD) as a third source (`[euvd]`, enabled by
+  default, no key). Records are polled by update date and stored against their CVE
+  alias. A watch's `cpe` selectors are compared against EUVD's vendor/product names, which
+  come from the CNA's record and exist days before NVD's CPE analysis. The result is a
+  new match kind, `euvd`: `high` on an exact product name with an agreeing vendor,
+  `review` when the vendor differs.
+- EUVD's `exploitedSince` produces a new urgent event, `euvd_exploited`, and lets the
+  CVE bypass a watch's severity floor, as KEV does. It isn't sent while the CVE is in KEV.
+- `sync --source euvd`; EUVD in `db stats` and, when enabled, `healthcheck`.
+- Alert payloads carry `euvd_id` and `euvd_exploited_since`.
+
+### Upgrading
+- Migration `003_euvd` adds the `euvd` and `euvd_products` tables. The first EUVD sync
+  after upgrading is a silent baseline covering `euvd.backfill_from` (`7d`).
+- `healthcheck` reports EUVD as stale until its first sync completes, which the daemon
+  starts right away. Set `euvd.enabled = false` to opt out.
+
 ## 0.1.0
 
 Initial development release; not yet 1.0, so the config format and CLI may still change.

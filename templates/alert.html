@@ -39,6 +39,11 @@
         {%- if a.kev_ransomware %} Known use in ransomware campaigns.{% endif %}
       </div>
       {%- endif %}
+      {%- if let Some(since) = a.euvd_exploited_since %}
+      <div style="font-size:13px;color:#8a2a0b;background:#fff4ed;border-left:3px solid #d9480f;padding:8px 11px;margin-top:10px;border-radius:0 4px 4px 0;">
+        <strong>Listed as exploited by ENISA</strong>{% if let Some(id) = a.euvd_id %} ({{ id }}){% endif %} since {{ since }}.
+      </div>
+      {%- endif %}
       {%- if let Some(d) = a.description %}
       <div style="font-size:13px;color:#52606d;padding-top:9px;line-height:1.45;">{{ d|truncate_chars(400) }}</div>
       {%- endif %}

@@ -55,7 +55,7 @@ pub mod filters {
     ) -> askama::Result<String> {
         Ok(match kind.to_string().as_str() {
             "kev_added" => "#b91c1c",
-            "exploit_ref" => "#d9480f",
+            "euvd_exploited" | "exploit_ref" => "#d9480f",
             "score_increase" | "severity_threshold" => "#b7791f",
             _ => "#1f6feb",
         }
@@ -91,6 +91,7 @@ pub fn heading(batch: &[Alert]) -> String {
         let sev = a.severity.as_deref().unwrap_or("unscored");
         return match a.event.kind {
             EventKind::KevAdded => format!("[KEV] {} — {} ({})", a.cve_id, a.watch, sev),
+            EventKind::EuvdExploited => format!("[EUVD exploited] {} — {} ({})", a.cve_id, a.watch, sev),
             _ => format!("[{}] {} {} — {}", sev, a.cve_id, a.watch, a.event.kind.as_str()),
         };
     }
@@ -226,6 +227,8 @@ pub(crate) mod tests {
             in_kev: kind == EventKind::KevAdded,
             kev_due_date: Some("2026-11-10".into()),
             kev_ransomware: true,
+            euvd_id: None,
+            euvd_exploited_since: None,
             urgent: kind.is_urgent(),
             url: format!("https://nvd.nist.gov/vuln/detail/{cve}"),
         }

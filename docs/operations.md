@@ -33,7 +33,7 @@ take the write lock briefly; the daemon waits up to ten seconds for it.
 | `notify drain [--force]` | Deliver everything due now; `--force` ignores batch windows |
 | `notify requeue [--channel N]` | Return failed rows to the queue after fixing the cause |
 | `notify test --channel N` | Send one synthetic alert directly, bypassing the queue |
-| `sync [--source nvd\|kev\|all] [--since ...] [--no-notify]` | Fetch once and exit |
+| `sync [--source nvd\|kev\|euvd\|all] [--since ...] [--no-notify]` | Fetch once and exit |
 | `backfill [--from ...]` | Pull older NVD history and record its matches quietly. Never alerts |
 | `match [--since 90d] [--limit N] [--dry-run]` | Re-run matching over stored CVEs; `--dry-run` writes nothing |
 
@@ -69,6 +69,7 @@ default), and fails otherwise:
 $ docker compose exec vedette vedette healthcheck
 nvd  last_success=2026-10-27T03:10:04Z ok
 kev  last_success=2026-10-27T03:00:01Z ok
+euvd last_success=2026-10-27T03:00:02Z ok
 ```
 
 The first NVD sync can take hours, so the image allows a four-hour start period during
@@ -91,7 +92,7 @@ alerting on:
 
 | Line | Meaning |
 |---|---|
-| `NVD cycle failed` / `KEV cycle failed` | One poll failed. If the fetch failed, nothing moved and the next tick retries. If matching failed after the fetch (an unknown channel in a watch, say), the data is stored but unmatched: fix the cause and run `vedette match` |
+| `NVD cycle failed` / `KEV cycle failed` / `EUVD cycle failed` | One poll failed. If the fetch failed, nothing moved and the next tick retries. If matching failed after the fetch (an unknown channel in a watch, say), the data is stored but unmatched: fix the cause and run `vedette match` |
 | `outbox drained ... failed=N` | N notifications were marked failed: retries exhausted, a permanent rejection, or an unreadable row. See `notify status` |
 | `no NVD API key: clamping the request rate` | Set `NVD_API_KEY` |
 | `watch file does not parse` | `watches.toml` is broken; the previous watches are in use |

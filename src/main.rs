@@ -105,10 +105,13 @@ async fn dispatch(cli: Cli, settings: Settings) -> Result<()> {
             let db = Db::open(&settings.database_path)?;
             db.call(|c| {
                 println!("schema version : {}", vedette::db::migrate::current_version(c)?);
-                for t in ["cves", "cve_cpes", "cve_refs", "kev", "watches", "matches", "notifications"] {
+                for t in [
+                    "cves", "cve_cpes", "cve_refs", "kev", "euvd", "euvd_products", "watches",
+                    "matches", "notifications",
+                ] {
                     println!("{t:<14} : {}", queries::count(c, t)?);
                 }
-                for src in ["nvd", "kev"] {
+                for src in ["nvd", "kev", "euvd"] {
                     let s = queries::get_sync_state(c, src)?;
                     println!(
                         "sync {src:<9} : cursor={} last_success={} extra={}",
@@ -174,6 +177,39 @@ async fn sync(settings: &Settings, args: SyncArgs) -> Result<()> {
                 .await?;
             println!(
                 "     matched {} ({} new), {} enqueued",
+                p.matched, p.new_matches, p.enqueued
+            );
+        }
+    }
+
+    // EUVD runs before NVD so a CVE NVD has not analysed yet still matches on EUVD's
+    // product names this run. `--source all` skips it when disabled; `--source euvd` is an
+    // explicit request and runs regardless.
+    let euvd_requested = matches!(args.source, Source::Euvd)
+        || (matches!(args.source, Source::All) && settings.euvd.enabled);
+    if euvd_requested {
+        let since = args
+            .since
+            .as_deref()
+            .map(|s| vedette::timeutil::parse_start(s, jiff::Timestamp::now()))
+            .transpose()?;
+        let client = vedette::sources::euvd::EuvdClient::new(http.clone(), &settings.euvd.base_url);
+        let out = vedette::sources::euvd::sync(&db, &client, &settings.euvd, since).await?;
+        println!(
+            "euvd: {} record(s) updated since {}, {} CVE(s) to match",
+            out.fetched,
+            out.from,
+            out.changed.len()
+        );
+        if out.baseline && !out.changed.is_empty() {
+            let p = process_ids(&db, settings, out.changed, &HashMap::new(), Enqueue::Suppressed)
+                .await?;
+            println!("      first fetch: {} matched, recorded without alerting", p.matched);
+        } else if !args.no_notify && !out.changed.is_empty() {
+            let p = process_ids(&db, settings, out.changed, &HashMap::new(), Enqueue::Live)
+                .await?;
+            println!(
+                "      matched {} ({} new), {} enqueued",
                 p.matched, p.new_matches, p.enqueued
             );
         }
@@ -444,6 +480,8 @@ async fn notify_test(settings: &Settings, args: NotifyTestArgs) -> Result<()> {
         in_kev: true,
         kev_due_date: Some("2026-12-31".into()),
         kev_ransomware: false,
+        euvd_id: None,
+        euvd_exploited_since: None,
         urgent: true,
         url: "https://nvd.nist.gov/vuln/detail/CVE-1999-0001".into(),
     };
@@ -510,12 +548,17 @@ async fn notify_requeue(settings: &Settings, args: NotifyRequeueArgs) -> Result<
 async fn healthcheck(settings: &Settings) -> Result<()> {
     let db = Db::open(&settings.database_path)?;
     let stale_after = settings.stale_after;
+    let euvd_enabled = settings.euvd.enabled;
     let states = db
-        .call(|c| {
-            Ok([
+        .call(move |c| {
+            let mut s = vec![
                 ("nvd", queries::get_sync_state(c, "nvd")?),
                 ("kev", queries::get_sync_state(c, "kev")?),
-            ])
+            ];
+            if euvd_enabled {
+                s.push(("euvd", queries::get_sync_state(c, "euvd")?));
+            }
+            Ok(s)
         })
         .await?;
 

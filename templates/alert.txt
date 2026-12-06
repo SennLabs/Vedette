@@ -9,6 +9,9 @@
 {%- if a.in_kev %}
   KEV       : actively exploited{% if let Some(d) = a.kev_due_date %}, remediation due {{ d }}{% endif %}{% if a.kev_ransomware %}, used in ransomware campaigns{% endif %}
 {%- endif %}
+{%- if let Some(id) = a.euvd_id %}
+  EUVD      : {{ id }}{% if let Some(since) = a.euvd_exploited_since %}, exploited since {{ since }}{% endif %}
+{%- endif %}
 {%- if let Some(d) = a.description %}
   summary   : {{ d|truncate_chars(400) }}
 {%- endif %}

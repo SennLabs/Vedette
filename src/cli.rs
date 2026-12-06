@@ -6,7 +6,7 @@ use std::path::PathBuf;
 #[derive(Debug, Parser)]
 #[command(
     name = "vedette",
-    about = "Watch NVD and the CISA KEV catalog; notify on CVEs matching declared products",
+    about = "Watch NVD, the CISA KEV catalog and ENISA's EUVD; notify on CVEs matching declared products",
     version
 )]
 pub struct Cli {
@@ -62,6 +62,7 @@ pub enum Command {
 pub enum Source {
     Nvd,
     Kev,
+    Euvd,
     All,
 }
 

@@ -28,6 +28,11 @@ pub struct Alert {
     pub in_kev: bool,
     pub kev_due_date: Option<String>,
     pub kev_ransomware: bool,
+    /// Defaulted so outbox rows queued before EUVD support still deserialize.
+    #[serde(default)]
+    pub euvd_id: Option<String>,
+    #[serde(default)]
+    pub euvd_exploited_since: Option<String>,
     pub urgent: bool,
     pub url: String,
 }
@@ -160,6 +165,7 @@ fn synthetic_snapshot(c: &Candidate) -> CveSnapshot {
         cvss_severity: c.severity.map(|s| s.as_str().to_string()),
         in_kev: c.kev.is_some(),
         has_exploit_ref: false,
+        euvd_exploited: c.euvd_exploited(),
     }
 }
 
@@ -177,10 +183,17 @@ fn build_alert(watch: &Watch, c: &Candidate, m: &Match, ev: &Event) -> Alert {
         in_kev: c.kev.is_some(),
         kev_due_date: c.kev.as_ref().and_then(|k| k.due_date.clone()),
         kev_ransomware: c.kev.as_ref().is_some_and(|k| k.known_ransomware),
-        // A KEV addition or a published exploit skips the batch window.
+        euvd_id: c.euvd.as_ref().map(|e| e.euvd_id.clone()),
+        // The date alone: ENISA records exploitation at day granularity.
+        euvd_exploited_since: c
+            .euvd
+            .as_ref()
+            .and_then(|e| e.exploited_since.as_deref())
+            .map(|s| s.chars().take(10).collect()),
+        // A KEV or EUVD exploitation or a published exploit skips the batch window.
         urgent: ev.kind.is_urgent()
             || c.severity == Some(crate::config::Severity::Critical)
-            || matches!(ev.kind, EventKind::New) && c.kev.is_some(),
+            || matches!(ev.kind, EventKind::New) && (c.kev.is_some() || c.euvd_exploited()),
         url: format!("https://nvd.nist.gov/vuln/detail/{}", c.id),
     }
 }
@@ -350,6 +363,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_euvd_only_cve_matches_and_its_exploitation_is_urgent() {
+        // NVD has nothing yet: only an EUVD record, its product names and the flag.
+        let db = Db::open_in_memory().unwrap();
+        let settings = settings_with_channel();
+        let watches = nginx_watches();
+        reconcile_watches(&db, &watches).await.unwrap();
+        let now = jiff::Timestamp::now();
+        let fmt = now
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .strftime("%b %-d, %Y, %-I:%M:%S %p")
+            .to_string();
+        let rec: crate::sources::model::EuvdRecord = serde_json::from_value(serde_json::json!({
+            "id": "EUVD-2026-7",
+            "description": "Request smuggling in the HTTP/2 module.",
+            "datePublished": fmt,
+            "exploitedSince": fmt,
+            "aliases": "CVE-2026-7\n",
+            "enisaIdProduct": [{"product": {"name": "nginx", "vendor": {"name": "F5"}}}]
+        }))
+        .unwrap();
+        let changed = db
+            .call(move |c| queries::upsert_euvd(c, &[rec]))
+            .await
+            .unwrap();
+        assert_eq!(changed, vec!["CVE-2026-7"]);
+
+        let cands = db
+            .call(move |c| queries::load_candidates(c, &changed))
+            .await
+            .unwrap();
+        let out = process(&db, &settings, &watches, cands, &HashMap::new(), Enqueue::Live)
+            .await
+            .unwrap();
+        assert_eq!(out.new_matches, 1);
+        assert_eq!(out.enqueued, 2, "new + euvd_exploited");
+
+        let rows: Vec<(String, String)> = db
+            .call(|c| {
+                let mut s = c.prepare(
+                    "SELECT event_kind, payload FROM notifications ORDER BY event_kind",
+                )?;
+                let r = s
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                Ok(r)
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows[0].0, "euvd_exploited");
+        let alert: Alert = serde_json::from_str(&rows[0].1).unwrap();
+        assert!(alert.urgent);
+        assert_eq!(alert.match_kind, "euvd");
+        assert_eq!(alert.confidence, "high");
+        assert_eq!(alert.euvd_id.as_deref(), Some("EUVD-2026-7"));
+        assert_eq!(alert.euvd_exploited_since.as_deref().map(str::len), Some(10));
+    }
+
+    #[tokio::test]
     async fn re_running_the_pipeline_enqueues_nothing_further() {
         // The single most important regression to guard: this is what stands between the
         // tool and an inbox nobody reads.
@@ -444,6 +515,7 @@ mod tests {
             cvss_severity: Some("HIGH".into()),
             in_kev: false,
             has_exploit_ref: false,
+            euvd_exploited: false,
         };
         let new = CveSnapshot { in_kev: true, ..old.clone() };
         snaps.insert("CVE-2026-3".to_string(), (Some(old), new));

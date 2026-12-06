@@ -1,3 +1,4 @@
+pub mod euvd;
 pub mod kev;
 pub mod model;
 pub mod nvd;

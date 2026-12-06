@@ -6,9 +6,10 @@
 
 Get notified when a vulnerability affects the software you run.
 
-vedette watches the [NVD](https://nvd.nist.gov/) and the
+vedette watches the [NVD](https://nvd.nist.gov/), the
 [CISA Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
-(KEV) catalog, matches every new or changed CVE against a list of products you declare,
+(KEV) catalog and ENISA's [EU Vulnerability Database](https://euvd.enisa.europa.eu/)
+(EUVD), matches every new or changed CVE against a list of products you declare,
 and sends an alert by email, push notification, chat or webhook.
 
 ```
@@ -24,7 +25,7 @@ The binary, image and configuration are all called `vedette`. The repository is
 ## How it works
 
 ```
-NVD + KEV  ──>  SQLite  ──>  match against your watches  ──>  queue  ──>  email / push / webhook
+NVD + KEV + EUVD  ──>  SQLite  ──>  match against your watches  ──>  queue  ──>  email / push / webhook
 ```
 
 Both sources are polled on their own intervals. Every CVE is stored, matched against the
@@ -34,8 +35,9 @@ not emailed three months of history.
 
 ## Features
 
-- **Two sources.** NVD for every published CVE, and CISA KEV for vulnerabilities known
-  to be exploited in the wild.
+- **Three sources.** NVD for every published CVE, CISA KEV for vulnerabilities known
+  to be exploited in the wild, and ENISA's EUVD for the CNA's product names and a
+  second exploited flag.
 - **Matching that does not wait for NVD.** Most new CVEs have no product data for their
   first days. vedette matches on NVD's structured CPE data where it exists and falls
   back to keyword matching where it does not, and labels every alert with which one it

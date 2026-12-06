@@ -16,6 +16,8 @@ pub enum EventKind {
     New,
     /// The CVE entered the CISA KEV catalog. The most urgent signal available.
     KevAdded,
+    /// ENISA's EUVD listed the CVE as exploited, and it is not (yet) in KEV.
+    EuvdExploited,
     /// A reference tagged `Exploit` appeared.
     ExploitRef,
     /// The CVSS base score went up.
@@ -29,6 +31,7 @@ impl EventKind {
         match self {
             Self::New => "new",
             Self::KevAdded => "kev_added",
+            Self::EuvdExploited => "euvd_exploited",
             Self::ExploitRef => "exploit_ref",
             Self::ScoreIncrease => "score_increase",
             Self::SeverityThreshold => "severity_threshold",
@@ -37,7 +40,7 @@ impl EventKind {
 
     /// Whether this event skips a channel's batch window.
     pub fn is_urgent(&self) -> bool {
-        matches!(self, Self::KevAdded | Self::ExploitRef)
+        matches!(self, Self::KevAdded | Self::EuvdExploited | Self::ExploitRef)
     }
 }
 
@@ -98,6 +101,18 @@ pub fn classify(
             kind: EventKind::KevAdded,
             detail: "added to the CISA KEV catalog: actively exploited".to_string(),
             fingerprint: fingerprint(EventKind::KevAdded, &[&new.id]),
+        });
+    }
+
+    // ENISA's exploited flag. Suppressed while the CVE is in KEV, which already says the
+    // same thing more authoritatively; KEV and EUVD list largely the same CVEs, and two
+    // urgent alerts for one fact is noise.
+    let euvd_is_new = new.euvd_exploited && !old.map(|o| o.euvd_exploited).unwrap_or(false);
+    if euvd_is_new && !new.in_kev {
+        out.push(Event {
+            kind: EventKind::EuvdExploited,
+            detail: "listed as exploited in ENISA's EU Vulnerability Database".to_string(),
+            fingerprint: fingerprint(EventKind::EuvdExploited, &[&new.id]),
         });
     }
 
@@ -181,6 +196,7 @@ mod tests {
             cvss_severity: sev.map(str::to_string),
             in_kev: false,
             has_exploit_ref: false,
+            euvd_exploited: false,
         }
     }
 
@@ -259,6 +275,32 @@ mod tests {
         let kinds: Vec<_> = ev.iter().map(|e| e.kind).collect();
         assert!(kinds.contains(&EventKind::New));
         assert!(kinds.contains(&EventKind::KevAdded));
+    }
+
+    #[test]
+    fn euvd_exploitation_is_urgent_and_reported_once() {
+        let old = snap(Some(5.0), Some("MEDIUM"));
+        let mut new = old.clone();
+        new.euvd_exploited = true;
+        let ev = classify(Some(&old), &new, false, None);
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].kind, EventKind::EuvdExploited);
+        assert!(ev[0].kind.is_urgent());
+        assert!(classify(Some(&new), &new, false, None).is_empty());
+    }
+
+    #[test]
+    fn euvd_exploitation_defers_to_kev() {
+        // Entering both at once is one fact; KEV is the one to report.
+        let old = snap(Some(5.0), Some("MEDIUM"));
+        let mut new = old.clone();
+        new.euvd_exploited = true;
+        new.in_kev = true;
+        let kinds: Vec<_> = classify(Some(&old), &new, false, None)
+            .iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, vec![EventKind::KevAdded]);
     }
 
     #[test]

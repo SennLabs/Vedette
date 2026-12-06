@@ -43,6 +43,17 @@ overlap       = "10m"   # re-fetch this far behind the watermark (NVD is eventua
 url           = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 poll_interval = "1h"
 
+[euvd]
+# ENISA's EU Vulnerability Database. No key needed. Its vendor/product names come from
+# the CNA's own CVE record, so a `cpe` selector can match days before NVD's CPE analysis,
+# and its exploited flag alerts like a KEV addition. Set enabled = false to skip it.
+enabled       = true
+base_url      = "https://euvdservices.enisa.europa.eu/api"
+poll_interval = "1h"
+# How far back the first sync reaches by EUVD's dateUpdated. EUVD updates over a thousand
+# records a day, so keep this short; NVD supplies the long history.
+backfill_from = "7d"
+
 [notify]
 max_attempts = 6        # delivery attempts before a notification is marked failed
 retry_base   = "30s"    # first retry delay; doubles each attempt, capped at one hour

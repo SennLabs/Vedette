@@ -1,4 +1,4 @@
-//! The daemon loop: poll both sources on their own intervals, match, and drain the outbox.
+//! The daemon loop: poll each source on its own interval, match, and drain the outbox.
 //!
 //! The watch file is re-read whenever there is something to match and on SIGHUP, so
 //! adding a watch needs no restart. When a watch's matching definition changes, the
@@ -97,13 +97,15 @@ impl Daemon {
             &self.settings.nvd,
             self.settings.nvd_api_key()?,
         )?;
-        let kev = sources::kev::KevClient::new(http, &self.settings.kev.url);
+        let kev = sources::kev::KevClient::new(http.clone(), &self.settings.kev.url);
+        let euvd = sources::euvd::EuvdClient::new(http, &self.settings.euvd.base_url);
 
         // Fire every source once at startup rather than waiting out a full interval.
         let mut nvd_tick = tokio::time::interval(self.settings.nvd.poll_interval);
         let mut kev_tick = tokio::time::interval(self.settings.kev.poll_interval);
+        let mut euvd_tick = tokio::time::interval(self.settings.euvd.poll_interval);
         let mut drain_tick = tokio::time::interval(DRAIN_INTERVAL);
-        for t in [&mut nvd_tick, &mut kev_tick, &mut drain_tick] {
+        for t in [&mut nvd_tick, &mut kev_tick, &mut euvd_tick, &mut drain_tick] {
             // Skip missed ticks instead of firing a burst after the process was suspended.
             t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         }
@@ -114,6 +116,7 @@ impl Daemon {
         tracing::info!(
             nvd_interval = ?self.settings.nvd.poll_interval,
             kev_interval = ?self.settings.kev.poll_interval,
+            euvd_interval = ?self.settings.euvd.enabled.then_some(self.settings.euvd.poll_interval),
             channels = self.notifiers.len(),
             "vedette daemon started"
         );
@@ -125,6 +128,13 @@ impl Daemon {
                         None => break,
                         // A failed poll must never take the daemon down; the next tick retries.
                         Some(Err(e)) => tracing::error!(error = %format!("{e:#}"), "KEV cycle failed"),
+                        Some(Ok(())) => {}
+                    }
+                }
+                _ = euvd_tick.tick(), if self.settings.euvd.enabled => {
+                    match stop.guard(self.cycle_euvd(&euvd)).await {
+                        None => break,
+                        Some(Err(e)) => tracing::error!(error = %format!("{e:#}"), "EUVD cycle failed"),
                         Some(Ok(())) => {}
                     }
                 }
@@ -268,6 +278,23 @@ impl Daemon {
         // A KEV addition is the most urgent signal available, so these are processed
         // immediately rather than waiting for the next NVD poll.
         self.process_ids(out.newly_added, &HashMap::new(), Enqueue::Live).await
+    }
+
+    async fn cycle_euvd(&self, client: &sources::euvd::EuvdClient) -> Result<()> {
+        let out = sources::euvd::sync(&self.db, client, &self.settings.euvd, None).await?;
+        if out.changed.is_empty() {
+            return Ok(());
+        }
+        if out.baseline {
+            tracing::info!(
+                cves = out.changed.len(),
+                "EUVD baseline: recording matches without alerting"
+            );
+            return self.process_ids(out.changed, &HashMap::new(), Enqueue::Suppressed).await;
+        }
+        // EUVD's product data usually predates NVD's CPE analysis, so match now rather
+        // than waiting for NVD to touch the CVE.
+        self.process_ids(out.changed, &HashMap::new(), Enqueue::Live).await
     }
 
     async fn cycle_nvd(&self, client: &sources::nvd::NvdClient) -> Result<()> {

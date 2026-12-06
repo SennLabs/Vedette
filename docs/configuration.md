@@ -54,8 +54,8 @@ Syncing then takes roughly ten times longer.
 every stored CVE is matched and its events are written to the outbox as `suppressed`:
 never delivered, but recorded, so a later re-evaluation cannot announce the same history
 as new. Alerts begin with the next sync. A baseline interrupted partway resumes from its
-last completed window and is still a baseline. The first KEV fetch is treated the same
-way. To pull older history later, run `vedette backfill --from <lookback|date>`, which
+last completed window and is still a baseline. The first KEV fetch and the first EUVD
+sync are treated the same way. To pull older history later, run `vedette backfill --from <lookback|date>`, which
 records matches the same quiet way and never alerts.
 
 NVD caps a `lastModified` query at 120 days, so longer spans are walked in 110-day
@@ -82,6 +82,33 @@ A CVE that appears in KEV before NVD has published it is stored as a placeholder
 KEV addition is matched and alerted immediately rather than waiting for NVD. The first
 fetch on a new database is a baseline: every catalog entry back to 2021 is "new" then,
 and matches are recorded without alerting.
+
+## `[euvd]`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | `false` stops polling and drops EUVD from `healthcheck` |
+| `base_url` | `https://euvdservices.enisa.europa.eu/api` | ENISA's EUVD API; no key needed |
+| `poll_interval` | `1h` | |
+| `backfill_from` | `7d` | How far back the first sync reaches by EUVD's `dateUpdated`: a lookback or a `YYYY-MM-DD` date |
+
+EUVD is ENISA's EU Vulnerability Database. It adds two things NVD lacks:
+
+- **Product names from day one.** Each record carries the vendor and product names
+  from the CNA's own CVE record. NVD's CPE data arrives days later, if at all. A watch's
+  `cpe` selectors are compared against those names; see
+  [Writing watches](watches.md#how-a-cve-is-matched).
+- **An independent exploited flag.** A record with `exploitedSince` set produces an
+  urgent `euvd_exploited` alert. It isn't sent if the CVE is already in KEV, which says
+  the same thing.
+
+Each poll re-reads everything updated since the day before the last successful sync.
+EUVD updates roughly 700 to 1,500 records a day and serves at most 100 per request, so a
+poll costs a few dozen requests and the first sync of `7d` about a hundred. Records
+for CVEs published more than 30 days ago only add data to CVEs already stored, unless
+they are flagged exploited. Without that limit, EUVD's bulk re-touching of old records
+would surface years-old CVEs as new matches. A recent CVE that NVD has not published
+yet is stored as a placeholder carrying EUVD's CVSS score, so severity floors still apply.
 
 ## `[notify]`
 
@@ -110,7 +137,7 @@ Fields common to every kind:
 | `kind` | required | `smtp`, `webhook`, `ntfy`, `gotify`, `telegram` or `file` |
 | `enabled` | `true` | A disabled channel receives nothing, is not built at startup, and is skipped even when a watch names it |
 | `batch_window` | `15m` | Alerts are held this long so one poll cycle produces one digest |
-| `urgent_immediate` | `true` | KEV additions, exploit references and CRITICAL findings skip the window |
+| `urgent_immediate` | `true` | KEV additions, EUVD exploitation, exploit references and CRITICAL findings skip the window |
 
 Test any channel end to end with `vedette notify test --channel <name>`.
 
@@ -241,17 +268,19 @@ change cannot rewrite an alert already waiting.
 |---|---|---|
 | `watch` | string | The watch name |
 | `cve_id` | string | |
-| `event.kind` | string | `new`, `kev_added`, `exploit_ref`, `score_increase` or `severity_threshold` |
+| `event.kind` | string | `new`, `kev_added`, `euvd_exploited`, `exploit_ref`, `score_increase` or `severity_threshold` |
 | `event.detail` | string | Human-readable reason, as shown in the digest |
 | `event.fingerprint` | string | Stable per (CVE, event); the same escalation is never sent twice |
 | `confidence` | string | `high` or `review` |
-| `match_kind` | string | `cpe`, `kev` or `keyword` |
-| `evidence` | string | The CPE criteria, KEV product or keyword that matched |
+| `match_kind` | string | `cpe`, `kev`, `euvd` or `keyword` |
+| `evidence` | string | The CPE criteria, KEV product, EUVD vendor/product or keyword that matched |
 | `severity` | string or null | NVD's `baseSeverity` |
 | `score` | number or null | Always null in this version; the CVSS score is in `event.detail` |
 | `description` | string or null | The CVE description |
 | `in_kev` | bool | |
 | `kev_due_date` | string or null | CISA's remediation due date |
 | `kev_ransomware` | bool | CISA marks it as used in ransomware campaigns |
+| `euvd_id` | string or null | The EUVD record id, e.g. `EUVD-2026-128958` |
+| `euvd_exploited_since` | string or null | `YYYY-MM-DD` ENISA records as the start of exploitation |
 | `urgent` | bool | Skipped the batch window |
 | `url` | string | The NVD detail page |

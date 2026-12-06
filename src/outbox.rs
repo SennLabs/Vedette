@@ -234,6 +234,8 @@ mod tests {
             in_kev: urgent,
             kev_due_date: None,
             kev_ransomware: false,
+            euvd_id: None,
+            euvd_exploited_since: None,
             urgent,
             url: format!("https://nvd.nist.gov/vuln/detail/{cve}"),
         }
