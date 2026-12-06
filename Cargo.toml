@@ -9,7 +9,7 @@ license = "MIT"
 [dependencies]
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "gzip", "charset", "http2", "rustls"] }
-rusqlite = { version = "0.41", default-features = false, features = ["bundled", "backup", "cache"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "backup", "cache"] }
 lettre = { version = "0.11", default-features = false, features = [
     "builder", "smtp-transport", "pool", "hostname", "tokio1", "tokio1-rustls", "ring", "webpki-roots",
 ] }
@@ -19,16 +19,16 @@ governor = "0.10"
 askama = "0.16"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-jiff = { version = "0.2", features = ["serde"] }
+jiff = { version = "1.0", features = ["serde"] }
 regex = "1"
 secrecy = "0.10"
 humantime-serde = "1.1"
 toml = "1.1"
 humantime = "2"
-sha2 = "0.10"
+sha2 = "0.11"
 hex = "0.4"
-hmac = "0.12"
-rand = "0.9"
+hmac = "0.13"
+rand = "0.10"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"

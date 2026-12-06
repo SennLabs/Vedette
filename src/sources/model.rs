@@ -298,7 +298,7 @@ impl EuvdRecord {
 /// read as UTC. Returns `None` for anything unparseable rather than failing the record.
 pub fn parse_euvd_date(s: &str) -> Option<String> {
     let dt = jiff::civil::DateTime::strptime("%b %d, %Y, %I:%M:%S %p", s.trim()).ok()?;
-    let ts = dt.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp();
+    let ts = dt.to_zoned_datetime(jiff::tz::TimeZone::UTC).ok()?.timestamp();
     Some(ts.strftime("%Y-%m-%dT%H:%M:%S.000Z").to_string())
 }
 

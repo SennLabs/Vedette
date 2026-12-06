@@ -14,7 +14,7 @@ pub fn parse_date_or_timestamp(input: &str) -> Result<Timestamp> {
     let s = input.trim();
     if let Ok(date) = s.parse::<civil::Date>() {
         return Ok(date
-            .to_zoned(TimeZone::UTC)
+            .to_zoned_datetime(TimeZone::UTC)
             .with_context(|| format!("converting date `{s}` to UTC"))?
             .timestamp());
     }

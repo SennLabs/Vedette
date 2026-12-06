@@ -3,7 +3,7 @@
 //! Deliberately hand-rolled: the `backoff` crate's last release is 0.4.0 and it is
 //! unmaintained, and the policy here is ~25 lines.
 
-use rand::Rng;
+use rand::RngExt;
 use std::future::Future;
 use std::time::Duration;
 

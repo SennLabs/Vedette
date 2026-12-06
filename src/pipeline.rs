@@ -371,7 +371,7 @@ mod tests {
         reconcile_watches(&db, &watches).await.unwrap();
         let now = jiff::Timestamp::now();
         let fmt = now
-            .to_zoned(jiff::tz::TimeZone::UTC)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .strftime("%b %-d, %Y, %-I:%M:%S %p")
             .to_string();
         let rec: crate::sources::model::EuvdRecord = serde_json::from_value(serde_json::json!({

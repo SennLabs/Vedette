@@ -137,7 +137,7 @@ impl EuvdClient {
 }
 
 fn today_utc() -> Date {
-    Timestamp::now().to_zoned(TimeZone::UTC).date()
+    Timestamp::now().to_zoned_datetime(TimeZone::UTC).date()
 }
 
 /// Fetches everything updated since the stored cursor and stores it.
@@ -160,14 +160,14 @@ pub async fn sync(
     let baseline = stored.last_success.is_none();
     let today = today_utc();
     let from = match (since, stored.cursor.as_deref()) {
-        (Some(ts), _) => ts.to_zoned(TimeZone::UTC).date(),
+        (Some(ts), _) => ts.to_zoned_datetime(TimeZone::UTC).date(),
         (None, Some(cursor)) => cursor
             .parse::<Date>()
             .with_context(|| format!("stored EUVD cursor `{cursor}` is not a date"))?
             .checked_sub(1.day())?,
         (None, None) => crate::timeutil::parse_start(&settings.backfill_from, Timestamp::now())
             .context("euvd.backfill_from")?
-            .to_zoned(TimeZone::UTC)
+            .to_zoned_datetime(TimeZone::UTC)
             .date(),
     };
     let to = today.checked_add(1.day())?;
@@ -229,7 +229,7 @@ mod tests {
 
     /// Formats a timestamp the way EUVD does: `"Dec 6, 2026, 9:39:09 PM"`.
     fn euvd_date(ts: Timestamp) -> String {
-        ts.to_zoned(TimeZone::UTC).strftime("%b %-d, %Y, %-I:%M:%S %p").to_string()
+        ts.to_zoned_datetime(TimeZone::UTC).strftime("%b %-d, %Y, %-I:%M:%S %p").to_string()
     }
 
     fn record(id: &str, cve: &str, published: Timestamp, exploited: bool) -> serde_json::Value {
