@@ -1,9 +1,9 @@
 [package]
 name = "vedette"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.90"
-description = "Watches NVD and the CISA KEV catalog, notifies on CVEs matching declared product watches"
+description = "Watches NVD, the CISA KEV catalog and ENISA EUVD, notifies on CVEs matching declared product watches"
 license = "MIT"
 
 [dependencies]

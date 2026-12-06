@@ -38,7 +38,7 @@ FROM gcr.io/distroless/cc-debian13:nonroot
 
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="vedette" \
-      org.opencontainers.image.description="Watches NVD and the CISA KEV catalog and notifies on CVEs affecting declared software" \
+      org.opencontainers.image.description="Watches NVD, the CISA KEV catalog and ENISA EUVD and notifies on CVEs affecting declared software" \
       org.opencontainers.image.source="https://github.com/SennLabs/Vedette" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${VERSION}"

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 ### Added
 - ENISA EU Vulnerability Database (EUVD) as a third source (`[euvd]`, enabled by
@@ -14,7 +14,14 @@
 - `sync --source euvd`; EUVD in `db stats` and, when enabled, `healthcheck`.
 - Alert payloads carry `euvd_id` and `euvd_exploited_since`.
 
+### Changed
+- Dependencies: hmac 0.13, sha2 0.11, rand 0.10, rusqlite 0.43 (libsqlite3-sys 0.40)
+  and jiff 1.0.
+- The image is built with Rust 1.100 (`rust:1.100-slim-trixie`).
+
 ### Upgrading
+- Raise `VEDETTE_VERSION` in `.env` to `0.2`. The compose default and `.env.example`
+  now use `0.2`.
 - Migration `003_euvd` adds the `euvd` and `euvd_products` tables. The first EUVD sync
   after upgrading is a silent baseline covering `euvd.backfill_from` (`7d`).
 - `healthcheck` reports EUVD as stale until its first sync completes, which the daemon

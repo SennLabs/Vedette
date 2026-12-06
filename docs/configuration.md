@@ -162,7 +162,7 @@ One JSON `POST` per batch:
 ```json
 {
   "source": "vedette",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "count": 1,
   "alerts": [ { ...see "Alert payload" below... } ]
 }

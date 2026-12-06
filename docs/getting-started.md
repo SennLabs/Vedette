@@ -193,5 +193,5 @@ docker run -d --name vedette --restart unless-stopped \
   -e NVD_API_KEY=... -e SMTP_PASSWORD=... \
   -v "$PWD/config":/app/config:ro -v vedette-data:/app/data \
   --read-only --tmpfs /tmp:size=64m --cap-drop ALL --security-opt no-new-privileges:true \
-  ghcr.io/sennlabs/vedette:0.1
+  ghcr.io/sennlabs/vedette:0.2
 ```

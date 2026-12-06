@@ -9,7 +9,7 @@ services:
   vedette:
     # Pinned to a minor version: before 1.0, a minor release may change the config
     # format, so an upgrade should be a deliberate edit of VEDETTE_VERSION in .env.
-    image: ghcr.io/sennlabs/vedette:${VEDETTE_VERSION:-0.1}
+    image: ghcr.io/sennlabs/vedette:${VEDETTE_VERSION:-0.2}
     restart: unless-stopped
     # Created from .env.example. Holds the image tag, the NVD API key and channel secrets.
     env_file: .env
