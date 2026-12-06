@@ -6,8 +6,9 @@
 # The builder and runtime must share a Debian release: the binary links against the
 # builder's glibc, and an older glibc in the runtime fails at startup with
 # "GLIBC_2.xx not found". Bump both tags together (trixie = Debian 13).
-# The minor is pinned to Cargo.toml's rust-version so builds are reproducible; Dependabot
-# proposes the bump.
+# The minor tracks the latest stable Rust and is pinned so builds are reproducible;
+# Dependabot proposes the bump. This is independent of Cargo.toml's rust-version, which
+# is the oldest toolchain the code supports, not the one the image builds with.
 FROM rust:1.100-slim-trixie AS chef
 WORKDIR /build
 RUN cargo install cargo-chef --locked
